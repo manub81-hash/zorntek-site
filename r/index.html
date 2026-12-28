@@ -190,62 +190,87 @@ import { getFirestore, doc, getDoc } from 'https://www.gstatic.com/firebasejs/10
   }
 
   // ---------- helpers d'affichage ----------
-  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) {
-    return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]; }); }
+  // SÉCURITÉ (A-PTW-12) : p et s viennent du lien ou de Firestore, donc de n'importe qui.
+  // 1) clean() ne garde que les champs affichés, et seulement s'ils ont le bon type.
+  // 2) el() crée des nœuds DOM : une valeur reçue ne devient jamais que du TEXTE.
+  // Ne jamais réintroduire innerHTML ici, ni construire une adresse avec une valeur reçue.
+  var NUM_KEYS = ['balls', 'weight', 'flour', 'water', 'salt', 'yeast', 'oil', 'total', 'hydration', 'saltPct'];
+  var TXT_KEYS = ['styleIcon', 'styleLabel', 'context', 'protocol', 'oven'];
+  function clean(raw) {
+    var out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    NUM_KEYS.forEach(function (k) {
+      var v = raw[k];
+      var n = typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN;
+      if (isFinite(n) && n > 0) out[k] = n;
+    });
+    TXT_KEYS.forEach(function (k) {
+      if (typeof raw[k] === 'string') out[k] = raw[k];
+    });
+    return out;
+  }
+  function el(tag, cls) { // el(balise, classe, ...enfants) : nœuds, ou valeurs ajoutées en texte
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    for (var i = 2; i < arguments.length; i++) {
+      var c = arguments[i];
+      e.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return e;
+  }
+  function link(node, url) { node.setAttribute('href', url); return node; } // url : constantes de cette page UNIQUEMENT
   function g(n) { // grammes : entier sinon 1 décimale
     var v = Math.round(n * 10) / 10;
     return (Number.isInteger(v) ? v : v.toFixed(1)) + ' g';
   }
-  function storesHtml() {
-    return '<div class="stores">'
-      + '<a class="store" href="' + IOS_URL + '"><span class="ic"></span>'
-        + '<span class="lines"><small>' + esc(T.dl) + '</small>' + esc(T.appstore) + '</span></a>'
-      + '<a class="store" href="' + PLAY_URL + '"><span class="ic">▶</span>'
-        + '<span class="lines"><small>' + esc(T.dl) + '</small>' + esc(T.play) + '</span></a>'
-      + '</div>';
+  function store(url, icon, name) {
+    return link(el('a', 'store', el('span', 'ic', icon), el('span', 'lines', el('small', '', T.dl), name)), url);
+  }
+  function stores() {
+    return el('div', 'stores', store(IOS_URL, '', T.appstore), store(PLAY_URL, '▶', T.play));
   }
 
   function renderRecipe(obj, payload, shortId) {
-    var p = obj.p || {};
-    var s = obj.s || null;
-    var html = '<div class="card">';
+    var p = clean(obj.p);
+    var s = clean(obj.s);
+    var card = el('div', 'card');
 
     // Badge style
-    if (s && s.styleLabel) {
-      html += '<span class="badge">' + (s.styleIcon ? esc(s.styleIcon) + ' ' : '') + esc(s.styleLabel) + '</span>';
+    if (s.styleLabel) {
+      card.appendChild(el('span', 'badge', (s.styleIcon ? s.styleIcon + ' ' : '') + s.styleLabel));
     }
     // Titre + contexte
-    html += '<div class="title">' + esc((s && s.context) ? s.context : T.shared) + '</div>';
+    card.appendChild(el('div', 'title', s.context || T.shared));
 
     // Rendement : N pâtons × P g
-    var balls = (s && s.balls) || p.balls;
-    var weight = (s && s.weight) || p.weight;
+    var balls = s.balls || p.balls;
+    var weight = s.weight || p.weight;
     if (balls && weight) {
-      html += '<div class="yield">' + balls + ' ' + esc(T.balls) + ' × ' + weight + ' g</div>';
+      card.appendChild(el('div', 'yield', balls + ' ' + T.balls + ' × ' + weight + ' g'));
     }
 
     // Ingrédients (uniquement si le résumé porte les grammes)
-    if (s && (s.flour || s.water || s.salt)) {
-      html += '<div class="ingredients">';
-      if (s.flour) html += row('🌾', T.flour, g(s.flour));
-      if (s.water) html += row('💧', T.water, g(s.water));
-      if (s.salt) html += row('🧂', T.salt, g(s.salt));
-      if (s.yeast) html += row('🫧', T.yeast, g(s.yeast));
-      if (s.oil) html += row('🫗', T.oil, g(s.oil));
-      if (s.total) html += rowTotal('🍕', T.total, g(s.total));
-      html += '</div>';
+    if (s.flour || s.water || s.salt) {
+      var ing = el('div', 'ingredients');
+      if (s.flour) ing.appendChild(row('🌾', T.flour, g(s.flour)));
+      if (s.water) ing.appendChild(row('💧', T.water, g(s.water)));
+      if (s.salt) ing.appendChild(row('🧂', T.salt, g(s.salt)));
+      if (s.yeast) ing.appendChild(row('🫧', T.yeast, g(s.yeast)));
+      if (s.oil) ing.appendChild(row('🫗', T.oil, g(s.oil)));
+      if (s.total) ing.appendChild(row('🍕', T.total, g(s.total), 'row total'));
+      card.appendChild(ing);
     } else {
-      html += '<p class="note">' + esc(T.exact) + '</p>';
+      card.appendChild(el('p', 'note', T.exact));
     }
 
     // Chips (hydration / sel / protocole / four)
     var chips = [];
-    var hyd = (s && s.hydration) || p.hydration;
-    if (hyd) chips.push('<span class="chip"><b>' + hyd + '%</b> ' + esc(T.hydration) + '</span>');
-    if (s && s.saltPct) chips.push('<span class="chip"><b>' + s.saltPct + '%</b> ' + esc(T.saltPct) + '</span>');
-    if (s && s.protocol) chips.push('<span class="chip">⏱ <b>' + esc(s.protocol) + '</b></span>');
-    if (s && s.oven) chips.push('<span class="chip">🔥 <b>' + esc(s.oven) + '</b></span>');
-    if (chips.length) html += '<div class="chips">' + chips.join('') + '</div>';
+    var hyd = s.hydration || p.hydration;
+    if (hyd) chips.push(el('span', 'chip', el('b', '', hyd + '%'), ' ' + T.hydration));
+    if (s.saltPct) chips.push(el('span', 'chip', el('b', '', s.saltPct + '%'), ' ' + T.saltPct));
+    if (s.protocol) chips.push(el('span', 'chip', '⏱ ', el('b', '', s.protocol)));
+    if (s.oven) chips.push(el('span', 'chip', '🔥 ', el('b', '', s.oven)));
+    if (chips.length) card.appendChild(el.apply(null, ['div', 'chips'].concat(chips)));
 
     // CTA : mène au STORE (installer / METTRE À JOUR PizzAI). JAMAIS pizzai:// (qui
     // fige une ancienne app) ni le lien universel même-page (qui ne ferait rien de
@@ -253,28 +278,22 @@ import { getFirestore, doc, getDoc } from 'https://www.gstatic.com/firebasejs/10
     // via le lien universel du PARTAGE, avant d'arriver sur cette page ; qui atterrit
     // ici a besoin d'installer ou de mettre à jour l'app.
     var storeHref = /iphone|ipad|ipod/i.test(navigator.userAgent || '') ? IOS_URL : PLAY_URL;
-    html += '<a class="cta" href="' + storeHref + '">' + esc(T.open) + '</a>';
-    html += storesHtml();
-    html += '<p class="hint">' + esc(T.hint) + '</p>';
-    html += '</div>';
-    return html;
+    card.appendChild(link(el('a', 'cta', T.open), storeHref));
+    card.appendChild(stores());
+    card.appendChild(el('p', 'hint', T.hint));
+    return card;
   }
-  function row(icon, k, v) {
-    return '<div class="row"><span class="k">' + icon + ' ' + esc(k) + '</span><span class="v">' + esc(v) + '</span></div>';
-  }
-  function rowTotal(icon, k, v) {
-    return '<div class="row total"><span class="k">' + icon + ' ' + esc(k) + '</span><span class="v">' + esc(v) + '</span></div>';
+  function row(icon, k, v, cls) {
+    return el('div', cls || 'row', el('span', 'k', icon + ' ' + k), el('span', 'v', v));
   }
 
   function renderError() {
-    return '<div class="card errwrap"><div class="emoji">🍕</div>'
-      + '<h1>' + esc(T.errTitle) + '</h1><p>' + esc(T.errMsg) + '</p>'
-      + storesHtml() + '</div>';
+    return el('div', 'card errwrap', el('div', 'emoji', '🍕'), el('h1', '', T.errTitle), el('p', '', T.errMsg), stores());
   }
 
   // ---------- montage ----------
   var frag = (location.hash || '').replace(/^#/, '').trim();
-  document.getElementById('footer').innerHTML = '<a href="' + SITE_URL + '">' + esc(T.footer) + '</a>';
+  document.getElementById('footer').appendChild(link(el('a', '', T.footer), SITE_URL));
 
   (async function () {
     var obj = null;      // { v, p, s } attendu par renderRecipe
@@ -293,7 +312,7 @@ import { getFirestore, doc, getDoc } from 'https://www.gstatic.com/firebasejs/10
       // Lien LONG autoportant : décodage local (repli hors-ligne / invité).
       obj = decodePayload(frag);
     }
-    document.getElementById('app').innerHTML = obj ? renderRecipe(obj, frag, shortId) : renderError();
+    document.getElementById('app').appendChild(obj ? renderRecipe(obj, frag, shortId) : renderError());
   })();
 })();
 </script>
